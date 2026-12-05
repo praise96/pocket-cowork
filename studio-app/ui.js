@@ -14,7 +14,9 @@
     memSearch: '',
     arenaModels: ['gpt-5.6-sol', 'gpt-6-astra'],
     arenaResults: null,
-    arenaRunning: false
+    arenaRunning: false,
+    loading: false,
+    loadError: ''
   };
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -28,14 +30,24 @@
   };
 
   async function api(path, body) {
-    const r = await fetch(path, body !== undefined ? {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    } : undefined);
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) throw new Error(j?.error?.message || `HTTP ${r.status}`);
-    return j;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      const r = await fetch(path, {
+        method: body !== undefined ? 'POST' : 'GET',
+        headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller.signal
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || j.ok === false) throw new Error(j?.error?.message || `HTTP ${r.status}`);
+      return j;
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('Request timed out after 30 seconds');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   let toastTimer = null;
@@ -253,6 +265,9 @@
       wrap.style.gap = '5px';
       wrap.className = 'studio-hdr-actions';
       wrap.innerHTML = `
+        <button class="btn-sm studio-settings-pill" id="studio-hdr-keys-btn" onclick="openAgentStudio('providers')" title="Add or change AI provider API keys">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg><span>API Keys</span>
+        </button>
         <button class="btn-sm studio-settings-pill" id="studio-hdr-settings-btn" onclick="openAgentStudio('settings')" title="Open All IDE & Agent Studio Settings (Ctrl+,)">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>Settings</span>
         </button>
@@ -357,16 +372,54 @@
   window.selectActiveAgent = selectActiveAgent;
 
   // ── Load State & Memory from Backend ──────────────────────────────────────
+  function showStudioLoadError(message) {
+    const main = document.getElementById('studio-main');
+    const nav = document.getElementById('studio-nav');
+    if (nav) nav.innerHTML = '';
+    if (!main) return;
+    main.innerHTML = `
+      <div class="studio-card" style="max-width:680px;margin:32px auto;padding:22px;border-color:rgba(239,68,68,0.5);">
+        <h2 style="margin:0 0 8px;color:#fca5a5;font-size:18px;">Agent Studio could not load</h2>
+        <p style="color:var(--studio-dim);line-height:1.6;margin:0 0 12px;">
+          The server did not return the Studio state. This is usually an expired
+          browser token, a server restart, or a failed API request.
+        </p>
+        <pre style="white-space:pre-wrap;background:#0b0f19;border:1px solid var(--studio-border);border-radius:8px;padding:10px;color:#fda4af;font-size:12px;">${esc(message || 'Unknown error')}</pre>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
+          <button type="button" class="studio-btn primary" id="studio-retry-btn">Retry</button>
+          <button type="button" class="studio-btn" id="studio-relogin-btn">Re-enter Token</button>
+        </div>
+        <p style="color:var(--studio-dim);font-size:11px;margin:12px 0 0;line-height:1.5;">
+          Local users can restart <code>npm start</code> and reload the page.
+          Vercel users should verify <code>STUDIO_AUTH_TOKEN</code> is set and enter
+          that same value when prompted.
+        </p>
+      </div>`;
+    main.querySelector('#studio-retry-btn').onclick = () => refreshStudio(true);
+    main.querySelector('#studio-relogin-btn').onclick = () => {
+      try { localStorage.removeItem('studio_auth_token'); } catch (e) {}
+      const token = window.prompt('Enter your STUDIO_AUTH_TOKEN:');
+      if (token && token.trim()) {
+        try { localStorage.setItem('studio_auth_token', token.trim()); } catch (e) {}
+        refreshStudio(true);
+      }
+    };
+  }
+
   async function refreshStudio(renderAfter = true) {
+    S.loading = true;
     try {
-      const [st, mem, act] = await Promise.all([
-        api('/api/studio/state'),
+      // State is essential; memory/activity are optional and must not block
+      // the whole Studio if one auxiliary endpoint fails.
+      const st = await api('/api/studio/state');
+      S.state = st;
+      S.loadError = '';
+      const [mem, act] = await Promise.allSettled([
         api('/api/studio/memory'),
         api('/api/studio/activity')
       ]);
-      S.state = st;
-      S.memory = mem;
-      S.activity = act.activity || [];
+      S.memory = mem.status === 'fulfilled' ? mem.value : { long: [], short: [] };
+      S.activity = act.status === 'fulfilled' ? (act.value.activity || []) : [];
       if (!S.state.config.agents.some(a => a.id === S.editingAgentId)) {
         S.editingAgentId = S.state.config.agents[0]?.id || 'builder';
       }
@@ -374,8 +427,21 @@
       if (renderAfter && document.getElementById('studio-backdrop')?.classList.contains('open')) {
         renderStudio();
       }
+      return true;
     } catch (e) {
       console.warn('[Agent Studio] refresh warning:', e.message);
+      S.loadError = e.message || String(e);
+      if (renderAfter && document.getElementById('studio-backdrop')?.classList.contains('open')) {
+        if (S.state) {
+          renderStudio();
+          toast(`Studio refresh failed: ${S.loadError}`);
+        } else {
+          showStudioLoadError(S.loadError);
+        }
+      }
+      return false;
+    } finally {
+      S.loading = false;
     }
   }
 
@@ -392,7 +458,8 @@
         </div>`;
       }
     }
-    await refreshStudio(true);
+    const ok = await refreshStudio(true);
+    if (!ok && !S.state) showStudioLoadError(S.loadError);
   };
 
   window.toggleStudioDrawer = function () {
@@ -454,9 +521,9 @@
     const cfg = S.state.config;
     const readyProviders = cfg.providers.filter(p => p.enabled && (p.hasKey || p.noKey)).length;
     const tabs = [
-      { id: 'providers', icon: '', label: 'Providers & APIs', badge: `${readyProviders}/${cfg.providers.length}` },
+      { id: 'providers', icon: '', label: 'API Keys & Providers', badge: `${readyProviders}/${cfg.providers.length}` },
       { id: 'skills',    icon: '', label: 'Skills Hub (ADK)', badge: 'Skills' },
-      { id: 'settings',  icon: '', label: 'All Settings', badge: 'Tweak' },
+      { id: 'settings',  icon: '', label: 'Settings', badge: 'Tweak' },
       { id: 'guide',     icon: '', label: 'User Guide & Docs', badge: 'Guide' },
       { id: 'agents',    icon: '', label: 'Agents & Personas', badge: cfg.agents.length },
       { id: 'memory',    icon: '', label: 'Memory (LTM + STM)', badge: `${S.memory.long.length}/${S.memory.short.length}` },
@@ -713,8 +780,12 @@
     main.innerHTML = `
       <div class="studio-section-hdr">
         <div>
-          <h2 class="studio-section-title">API Providers, Endpoints & Keys</h2>
-          <p class="studio-section-desc">Switch or combine Agent Router, OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI, Ollama, or any custom OpenAI-compatible endpoint. Keys are stored locally in <code>studio/secrets.json</code> (never exposed unmasked).</p>
+          <h2 class="studio-section-title">API Keys & Providers</h2>
+          <p class="studio-section-desc">
+            <strong>Add your API key here.</strong> Paste a key into any provider card and click
+            <strong>Save Key</strong>, then click <strong>Test</strong>. Settings are in the
+            <strong>Settings</strong> tab. Keys stay on this instance and are never shown unmasked.
+          </p>
         </div>
         <div class="studio-row">
           <select id="studio-add-preset" class="studio-select" style="width:190px;">
@@ -746,7 +817,7 @@
               <div>
                 <label class="studio-label">${p.id === 'bedrock' || p.preset === 'bedrock' ? 'AWS Bedrock API Key / Bearer Token (AWS_BEARER_TOKEN_BEDROCK)' : `API Key (${p.hasKey ? 'saved — paste new key to replace' : 'not set'})`}</label>
                 <div class="studio-row" style="flex-wrap:nowrap;">
-                  <input type="password" class="studio-input studio-mono prov-key-input" placeholder="${p.hasKey ? esc(p.keyPreview) : (p.id === 'bedrock' || p.preset === 'bedrock' ? 'Paste AWS Bedrock Bearer Token or Access Key...' : 'Paste sk-... or API key')}">
+                  <input type="password" class="studio-input studio-mono prov-key-input" autocomplete="off" spellcheck="false" placeholder="${p.hasKey ? esc(p.keyPreview) : (p.id === 'bedrock' || p.preset === 'bedrock' ? 'Paste AWS Bedrock Bearer Token or Access Key...' : 'Paste sk-... or API key')}">
                   <button class="studio-btn primary prov-save-key" data-id="${esc(p.id)}">Save Key</button>
                   ${p.hasKey ? `<button class="studio-btn danger prov-clear-key" data-id="${esc(p.id)}" title="Clear saved key">Clear</button>` : ''}
                 </div>
@@ -813,9 +884,19 @@
         const card = btn.closest('.studio-card');
         const val = card.querySelector('.prov-key-input').value.trim();
         if (!val) return toast('Paste an API key first');
-        await api('/api/studio/secret', { providerId: btn.dataset.id, apiKey: val });
-        toast(`Saved API key for ${btn.dataset.id}`);
-        await refreshStudio(true);
+        const old = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Saving...';
+        try {
+          await api('/api/studio/secret', { providerId: btn.dataset.id, apiKey: val });
+          toast(`Saved API key for ${btn.dataset.id}`);
+          await refreshStudio(true);
+        } catch (e) {
+          toast(`Could not save key: ${e.message}`);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = old;
+        }
       };
     });
 
@@ -1517,8 +1598,13 @@ $res = curl_exec($ch);</pre>
     main.innerHTML = `
       <div class="studio-section-hdr">
         <div>
-          <h2 class="studio-section-title">Whole-IDE Tone, Theme, Editor, Runtime & Memory Settings</h2>
-          <p class="studio-section-desc">Every knob in one place. Theme presets and color pickers re-skin the entire IDE live and save to <code>studio/studio.config.json</code>.</p>
+          <h2 class="studio-section-title">Settings (Theme, Editor, Runtime, Memory, Security)</h2>
+          <p class="studio-section-desc">
+            Change any setting below and click <strong>Save All Settings</strong>.
+            Looking for API keys? Use the <strong>API Keys</strong> button at the top or the
+            <strong>API Keys & Providers</strong> tab. Changes save to
+            <code>studio/studio.config.json</code>.
+          </p>
         </div>
         <div class="studio-row">
           <button class="studio-btn" id="st-reset-btn">↺ Reset Defaults</button>
@@ -1851,6 +1937,10 @@ $res = curl_exec($ch);</pre>
     if (colBtn) colBtn.onclick = () => main.querySelectorAll('details.studio-accordion').forEach(d => d.open = false);
 
     main.querySelector('#st-save-btn').onclick = async () => {
+      const btn = main.querySelector('#st-save-btn');
+      const old = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
       const next = {
         general: {
           ...s.general,
@@ -1900,9 +1990,16 @@ $res = curl_exec($ch);</pre>
           hookToken: main.querySelector('#st-sec-token').value
         }
       };
-      await api('/api/studio/config', { settings: next });
-      toast('All settings saved & applied across IDE');
-      await refreshStudio(true);
+      try {
+        await api('/api/studio/config', { settings: next });
+        toast('All settings saved & applied across IDE');
+        await refreshStudio(true);
+      } catch (e) {
+        toast(`Could not save settings: ${e.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = old;
+      }
     };
 
     main.querySelector('#st-reset-btn').onclick = async () => {
@@ -2322,21 +2419,13 @@ $res = curl_exec($ch);</pre>
     }
   });
 
-  // ── Boot & SSE Live Updates ───────────────────────────────────────────────
+  // ── Boot & Polling ─────────────────────────────────────────────────────────
   function boot() {
     mountIDEChrome();
     refreshStudio(false);
-    try {
-      const es = new EventSource('/api/studio/events');
-      es.onmessage = (ev) => {
-        try {
-          const data = JSON.parse(ev.data);
-          if (data.type === 'memory' || data.type === 'config' || data.type === 'chat') {
-            refreshStudio(false);
-          }
-        } catch (e) {}
-      };
-    } catch (e) {}
+    // EventSource cannot attach the x-studio-token header. Use authenticated
+    // polling instead so the same code works locally and on Vercel.
+    setInterval(() => { refreshStudio(false); }, 30000);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

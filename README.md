@@ -90,6 +90,25 @@ See the [MIT License](LICENSE) for the full warranty and liability terms.
 
 ---
 
+## API Keys & Settings
+
+After starting Pocket Cowork, use these buttons in the top bar:
+
+- **API Keys** — opens the provider cards. Paste your key and click **Save Key**,
+  then **Test**. Keys are stored server-side in `studio/secrets.json` (or in
+  Vercel environment variables for serverless deployments); they are never
+  committed to Git.
+- **Settings** — change the theme, editor, runtime, memory, and security
+  options, then click **Save All Settings**.
+- **Agent Studio** — open the full panel with `Ctrl+Shift+A`. The
+  **API Keys & Providers** and **Settings** tabs are also available there.
+
+If the Studio ever fails to load, it now shows the actual error with **Retry**
+and **Re-enter Token** buttons instead of spinning forever. For Vercel, make
+sure `STUDIO_AUTH_TOKEN` is set and enter the same value in the browser.
+
+---
+
 ## Quick Start (Local / Self-Hosted — no Vercel required)
 
 This is the full edition: local files, terminal commands, Docker connectors,
