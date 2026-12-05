@@ -11,10 +11,36 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-blue)](package.json)
 [![Platform](https://img.shields.io/badge/Platform-Desktop%20%7C%20Android%20%7C%20iOS%20%7C%20Termux-purple)](#running-on-mobile--android)
 [![Security](https://img.shields.io/badge/Security-Fail--Closed%20Auth-red)](#security--git-hygiene)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fpraise96%2Fpocket-cowork&env=STUDIO_AUTH_TOKEN,AGENTROUTER_API_KEY&envDescription=Create%20your%20own%20private%20login%20token%20(16%2B%20characters)%20and%20enter%20your%20own%20API%20key.%20No%20account%20or%20admin%20is%20added.&project-name=pocket-cowork&repository-name=pocket-cowork)
 
 A lightweight, zero-dependency, self-hosted Web IDE and Multi-Agent Studio built on native Node.js. Designed for developers who want to pair-program on their computer directly from their phone (Android / iOS / Termux / Chrome) over local Wi-Fi without cloud lock-in, heavy containers, or complex setups.
 
+**Free and open-source. No admin account, maintainer login, or built-in signup.**
+Local use requires only Node.js. The optional Vercel button can use Vercel's
+free tier; your chosen AI provider may charge separately.
+
 ---
+
+## Disclaimer / Privacy
+
+**Use this software at your own risk.** Pocket Cowork is provided free of charge,
+as-is, with no warranty. To the fullest extent permitted by law, the author
+accepts no liability or responsibility for loss, damage, costs, or consequences
+arising from its use.
+
+There is **no maintainer-run backend, analytics, telemetry, or intentional
+collection of your personal data**. Your prompts, API keys, files, and settings
+are not sold to anyone by this project. However:
+
+- Your chosen AI provider receives prompts and any context you send to it.
+- Your hosting provider (for example, Vercel) may process requests and logs.
+- Your browser's third-party CDN resources (Google Fonts, Monaco, cdnjs) may
+  receive normal web-request metadata.
+- You are responsible for protecting your API keys, choosing your provider,
+  securing your deployment, and complying with applicable terms and laws.
+
+See the [MIT License](LICENSE) for the full warranty and liability terms.
 
 ## Project Overview
 
@@ -95,6 +121,8 @@ Open **`http://localhost:3300`** in Chrome or any modern browser.
 
 ## Deploy to Vercel (optional)
 
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fpraise96%2Fpocket-cowork&env=STUDIO_AUTH_TOKEN,AGENTROUTER_API_KEY&envDescription=Create%20your%20own%20private%20login%20token%20(16%2B%20characters)%20and%20enter%20your%20own%20API%20key.%20No%20account%20or%20admin%20is%20added.&project-name=pocket-cowork&repository-name=pocket-cowork)
+
 Vercel runs the app as a serverless function. It supports chat/agents, but the
 following features are **local/self-hosted only**:
 
@@ -121,6 +149,10 @@ workspace.
 
    `STUDIO_AUTH_TOKEN` is required. Without it, the public deployment locks
    every API route instead of exposing an unauthenticated AI proxy.
+
+   **This is not an admin account.** There are no usernames, roles, signups,
+   or maintainer logins. Each person creates their own private token/password;
+   it protects their own deployment and is never committed to GitHub.
 
 5. Deploy. Open the Vercel URL; the first API request prompts for the
    `STUDIO_AUTH_TOKEN` you configured.
