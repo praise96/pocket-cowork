@@ -64,12 +64,15 @@ A lightweight, zero-dependency, self-hosted Web IDE and Multi-Agent Studio built
 
 ---
 
-## Quick Start
+## Quick Start (Local / Self-Hosted — no Vercel required)
+
+This is the full edition: local files, terminal commands, Docker connectors,
+persistent sessions/memory, and LAN/mobile access. Vercel is optional.
 
 ### 1. Clone & Configure Environment
 ```bash
-git clone <your-repo-url>
-cd <repo-folder>
+git clone https://github.com/praise96/pocket-cowork.git
+cd pocket-cowork
 cp .env.example .env
 ```
 Open `.env` and add your API key (or configure keys anytime inside the **Agent Studio UI → Providers** tab):
@@ -87,6 +90,45 @@ npm start
 node serve_chat.js
 ```
 Open **`http://localhost:3300`** in Chrome or any modern browser.
+
+---
+
+## Deploy to Vercel (optional)
+
+Vercel runs the app as a serverless function. It supports chat/agents, but the
+following features are **local/self-hosted only**:
+
+- Shell/terminal execution and Docker control
+- Opening folders on the host machine
+- Durable server-side sessions, memory, and settings
+
+Vercel storage is ephemeral (`/tmp`), so use the local edition for a persistent
+workspace.
+
+### 1. Import the GitHub repository
+
+1. Push this repository to GitHub.
+2. In Vercel: **Add New… → Project → Import Git Repository**.
+3. Select the repository. No build command is needed; `api/index.js` is the
+   serverless entry point and `vercel.json` supplies the routes.
+4. Add these **Environment Variables** for Production and Preview:
+
+| Name | Value |
+| :--- | :--- |
+| `STUDIO_AUTH_TOKEN` | A private random string, at least 16 characters |
+| `AGENTROUTER_API_KEY` | Your Agent Router API key |
+| `OPENAI_API_KEY` (optional) | Your OpenAI key |
+
+   `STUDIO_AUTH_TOKEN` is required. Without it, the public deployment locks
+   every API route instead of exposing an unauthenticated AI proxy.
+
+5. Deploy. Open the Vercel URL; the first API request prompts for the
+   `STUDIO_AUTH_TOKEN` you configured.
+
+> **Important:** Never commit `.env` or an API key to the public repository.
+> Configure provider keys in Vercel's environment-variable settings or the
+> authenticated Studio UI. Do not expose the self-hosted/local terminal on a
+> public server.
 
 ---
 
@@ -160,3 +202,10 @@ All sensitive files and user-specific states are automatically excluded via `.gi
 - `.agents/` (Local session tokens and private chat history)
 - `studio/logs/` & `studio/memory/short_term.json`
 - `sessions_db.json` & local SQLite workspace databases
+
+## Runtime Modes
+
+| Mode | Command/Host | Storage | Terminal / Host Files |
+| :--- | :--- | :--- | :--- |
+| Local / self-hosted | `npm start` | Persistent project folder | Enabled (your machine) |
+| Vercel | `api/index.js` + `vercel.json` | Ephemeral `/tmp` | Disabled for safety |

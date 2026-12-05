@@ -23,8 +23,20 @@ try {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// ── Runtime mode ─────────────────────────────────────────────────────────────
+// Local/self-hosted mode keeps using the project folder. Vercel Functions have
+// a read-only deployment directory, so writable state goes to ephemeral /tmp.
+const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+const DATA_DIR = process.env.COWORK_DATA_DIR
+    ? path.resolve(process.env.COWORK_DATA_DIR)
+    : (IS_VERCEL ? path.join(os.tmpdir(), 'pocket-cowork') : __dirname);
+const WORKSPACE_DIR = IS_VERCEL ? path.join(DATA_DIR, 'workspace') : __dirname;
+const STATE_DIR = path.join(DATA_DIR, '.agents');
+
 // ── Zero-Dependency .env Loader ─────────────────────────────────────────────
 function loadDotEnv() {
+    // Vercel injects environment variables; its deployment directory is read-only.
+    if (IS_VERCEL) return;
     const envPath = path.join(__dirname, '.env');
     const examplePath = path.join(__dirname, '.env.example');
     try {
@@ -65,7 +77,13 @@ const WHITELISTED_UA = 'Kilo-Code/5.3.0';
 
 // ── Persistent Studio Auth Token (IDE authentication token) ─────────────────
 function getOrCreateStudioToken() {
-    const tokenPath = path.join(__dirname, '.agents', '.studio_auth_token');
+    const envToken = String(process.env.STUDIO_AUTH_TOKEN || '').trim();
+    // A public deployment must use an operator-provided token, never one that
+    // changes between function instances or gets embedded into the homepage.
+    if (IS_VERCEL) return envToken.length >= 16 ? envToken : '';
+    if (envToken.length >= 16) return envToken;
+
+    const tokenPath = path.join(STATE_DIR, '.studio_auth_token');
     try {
         if (fs.existsSync(tokenPath)) {
             const val = fs.readFileSync(tokenPath, 'utf8').trim();
@@ -83,6 +101,9 @@ function getOrCreateStudioToken() {
     return newToken;
 }
 const studioAuthToken = getOrCreateStudioToken();
+if (IS_VERCEL && !studioAuthToken) {
+    console.error('[Auth] STUDIO_AUTH_TOKEN must be set to at least 16 characters in Vercel environment variables.');
+}
 
 // Fallback IP cache for agentrouter.org in case of transient OS/router DNS hiccups (EAI_AGAIN)
 let cachedAgentRouterIPs = ['8.214.161.192', '8.214.160.125'];
@@ -408,7 +429,7 @@ function getStoredKey() {
     if (process.env.AGENTROUTER_API_KEY && !process.env.AGENTROUTER_API_KEY.includes('your-')) {
         return process.env.AGENTROUTER_API_KEY.trim();
     }
-    const keyPath = path.join(__dirname, '.agents', '.router_key');
+    const keyPath = path.join(STATE_DIR, '.router_key');
     if (fs.existsSync(keyPath)) {
         const raw = fs.readFileSync(keyPath, 'utf8');
         const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -426,7 +447,7 @@ function getStoredKey() {
 }
 
 function saveKey(key) {
-    const dir = path.join(__dirname, '.agents');
+    const dir = STATE_DIR;
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, '.router_key'), key.trim(), 'utf8');
 }
@@ -435,7 +456,7 @@ function saveKey(key) {
 const thinkingCache = new Map();
 
 // Workspace File Utilities & Active Project Management
-const CONFIG_FILE = path.join(__dirname, '.agents', 'workspace_config.json');
+const CONFIG_FILE = path.join(STATE_DIR, 'workspace_config.json');
 
 function loadWorkspaceConfig() {
     try {
@@ -447,8 +468,8 @@ function loadWorkspaceConfig() {
         }
     } catch (e) {}
     const def = {
-        activeWorkspace: path.resolve(__dirname),
-        recentWorkspaces: [path.resolve(__dirname)]
+        activeWorkspace: path.resolve(WORKSPACE_DIR),
+        recentWorkspaces: [path.resolve(WORKSPACE_DIR)]
     };
     try {
         const dir = path.dirname(CONFIG_FILE);
@@ -459,14 +480,14 @@ function loadWorkspaceConfig() {
 }
 
 let workspaceConfig = loadWorkspaceConfig();
-let activeWorkspacePath = path.resolve(workspaceConfig.activeWorkspace || __dirname);
+let activeWorkspacePath = path.resolve(workspaceConfig.activeWorkspace || WORKSPACE_DIR);
 
 // ── Agent Studio engine (providers, agents, memory, hooks) ──
 const studio = createStudio({
-    rootDir: __dirname,
+    rootDir: DATA_DIR,
     getWorkspacePath: () => activeWorkspacePath,
     agentRouterPost: (payload, token, timeoutMs) => postAgentRouterRaw(payload, token, timeoutMs),
-    legacyKeyPath: path.join(__dirname, '.agents', '.router_key'),
+    legacyKeyPath: path.join(STATE_DIR, '.router_key'),
     masterToken: studioAuthToken
 });
 
@@ -500,11 +521,12 @@ function saveWorkspaceConfig() {
 }
 
 // Persistent Chat Sessions Database & Long-Term Project Memory
-const SESSIONS_DB_FILE = path.join(__dirname, '.agents', 'sessions_db.json');
-const MEMORY_DB_FILE = path.join(__dirname, '.agents', 'agent_memory.json');
+const SESSIONS_DB_FILE = path.join(STATE_DIR, 'sessions_db.json');
+const MEMORY_DB_FILE = path.join(STATE_DIR, 'agent_memory.json');
 
 (function ensureAgentsBootstrap() {
     try {
+        if (IS_VERCEL) fs.mkdirSync(WORKSPACE_DIR, { recursive: true });
         const dir = path.dirname(SESSIONS_DB_FILE);
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
         if (!fs.existsSync(SESSIONS_DB_FILE)) {
@@ -636,7 +658,7 @@ function listAvailableSkills(workspacePath) {
         path.join(workspacePath, 'skills'),
         path.join(__dirname, 'skills'),
         path.join(workspacePath, '.cowork', 'skills'),
-        path.join(__dirname, '.cowork', 'skills')
+        path.join(DATA_DIR, '.cowork', 'skills')
     ];
 
     const allSkillFiles = [];
@@ -782,6 +804,9 @@ function setActiveWorkspace(targetPath) {
     }
     const cleanPath = targetPath.replace(/^["']+|["']+$/g, '').trim();
     let resolved = path.resolve(cleanPath);
+    if (IS_VERCEL && resolved !== path.resolve(WORKSPACE_DIR)) {
+        throw new Error('Vercel only supports its temporary workspace. Use local mode for host folders.');
+    }
     let targetFile = null;
     if (fs.existsSync(resolved)) {
         if (fs.statSync(resolved).isFile()) {
@@ -874,6 +899,15 @@ function cleanupInvalidFiles(dir) {
 
 function runTerminalCommand(command, cwd) {
     return new Promise((resolve) => {
+        if (IS_VERCEL) {
+            return resolve({
+                stdout: '',
+                stderr: 'Terminal execution is disabled on Vercel. Use the local/self-hosted mode (`npm start`) for terminal and workspace access.',
+                exitCode: 1,
+                cwd: activeWorkspacePath,
+                disabled: true
+            });
+        }
         let targetCwd = activeWorkspacePath;
         if (cwd && typeof cwd === 'string') {
             const resolved = path.resolve(cwd);
@@ -1562,7 +1596,7 @@ function getRequestToken(req) {
 function verifyAuth(req) {
     const tok = getRequestToken(req);
     if (!tok) return false;
-    if (tok === studioAuthToken) return true;
+    if (studioAuthToken && tok === studioAuthToken) return true;
     try {
         const sec = studio?.getConfig()?.settings?.security;
         const hookTok = sec?.hookToken && sec.hookToken !== '••••••••' ? sec.hookToken : '';
@@ -1581,7 +1615,20 @@ function sendUnauthorized(res, msg = 'Authentication required') {
     }));
 }
 
-const server = http.createServer(async (req, res) => {
+// Current deployment metadata is safe to expose and lets users verify which
+// runtime mode they are using without revealing secrets.
+function deploymentInfo() {
+    return {
+        name: 'Pocket Cowork',
+        runtime: IS_VERCEL ? 'vercel' : 'self-hosted',
+        authRequired: IS_VERCEL,
+        dataPersistence: IS_VERCEL ? 'ephemeral' : 'persistent',
+        terminal: !IS_VERCEL,
+        workspace: !IS_VERCEL
+    };
+}
+
+const requestHandler = async (req, res) => {
     const allowedOrigin = getSafeCorsOrigin(req);
     if (allowedOrigin) {
         res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
@@ -1610,6 +1657,23 @@ const server = http.createServer(async (req, res) => {
     const parsedUrl = new URL(req.url, `http://127.0.0.1:${PORT}`);
     const pathname = parsedUrl.pathname.replace(/\/+$/, '');
 
+    // Public, non-sensitive deployment metadata.
+    if (pathname === '/api/deployment-info' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(deploymentInfo()));
+        return;
+    }
+
+    // A public Vercel deployment without an operator-provided token must fail
+    // closed rather than exposing an unauthenticated AI/API proxy.
+    if (IS_VERCEL && !studioAuthToken) {
+        if (pathname.startsWith('/api/') || pathname.startsWith('/v1/')) {
+            res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ error: { message: 'Deployment is locked: set STUDIO_AUTH_TOKEN in Vercel environment variables (16+ characters).', code: 'AUTH_NOT_CONFIGURED' } }));
+            return;
+        }
+    }
+
     // 0. Agent Studio API & Static Assets (/api/studio/* and /__studio/*)
     if (await handleStudioRoute(studio, req, res, pathname)) {
         return;
@@ -1624,17 +1688,22 @@ const server = http.createServer(async (req, res) => {
                 res.end('Error loading agent-chat.html');
                 return;
             }
-            const injected = data.replace(
-                '</head>',
-                `<script>window.__STUDIO_AUTH_TOKEN = ${JSON.stringify(studioAuthToken)}; try { localStorage.setItem("studio_auth_token", ${JSON.stringify(studioAuthToken)}); } catch(e){}</script></head>`
-            );
-            res.writeHead(200, {
+            // Never inject a secret into HTML on a public deployment. The user
+            // enters STUDIO_AUTH_TOKEN through the browser login prompt instead.
+            const authBootstrap = IS_VERCEL
+                ? `<script>window.__POCKET_COWORK_VERCEL = true;</script>`
+                : `<script>window.__STUDIO_AUTH_TOKEN = ${JSON.stringify(studioAuthToken)}; try { localStorage.setItem("studio_auth_token", ${JSON.stringify(studioAuthToken)}); } catch(e){}</script>`;
+            const injected = data.replace('</head>', `${authBootstrap}</head>`);
+            const headers = {
                 'Content-Type': 'text/html; charset=utf-8',
-                'Set-Cookie': `studio_auth_token=${studioAuthToken}; Path=/; SameSite=Strict`,
                 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
                 'Pragma': 'no-cache',
                 'Expires': '0'
-            });
+            };
+            if (!IS_VERCEL) {
+                headers['Set-Cookie'] = `studio_auth_token=${studioAuthToken}; Path=/; SameSite=Strict`;
+            }
+            res.writeHead(200, headers);
             res.end(injected);
         });
         return;
@@ -1670,6 +1739,24 @@ const server = http.createServer(async (req, res) => {
             sendUnauthorized(res);
             return;
         }
+    }
+
+    // Shell/host integrations are only available in the local self-hosted
+    // edition. Never expose them on a public serverless deployment.
+    if (IS_VERCEL && (
+        pathname === '/api/terminal/run' ||
+        pathname === '/api/connectors/docker' ||
+        pathname === '/api/project/open' ||
+        pathname === '/api/project/browse'
+    )) {
+        res.writeHead(403, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+            error: {
+                message: 'Terminal, Docker, and host-workspace access are disabled on Vercel. Run locally with `npm start` to use these features.',
+                code: 'LOCAL_ONLY_FEATURE'
+            }
+        }));
+        return;
     }
 
     // 2. Project Management Endpoints
@@ -3832,6 +3919,14 @@ When the user asks you about the codebase, files, or project structure:
         '.html', '.css', '.js', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico', '.woff', '.woff2', '.ttf'
     ]);
 
+    // Vercel serves the UI through the explicit routes above. Do not expose
+    // arbitrary deployed source files through the local workspace file server.
+    if (IS_VERCEL) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: `Route not found: ${pathname}` } }));
+        return;
+    }
+
     let possibleFile = path.normalize(path.join(activeWorkspacePath, pathname));
     let isInside = isPathInside(activeWorkspacePath, possibleFile);
     if (!isInside || !fs.existsSync(possibleFile) || !fs.statSync(possibleFile).isFile()) {
@@ -3867,13 +3962,21 @@ When the user asks you about the codebase, files, or project structure:
 
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: `Route not found: ${pathname}` } }));
-});
+};
 
-server.listen(PORT, HOST, () => {
-    console.log(`\n======================================================`);
-    console.log(`Pocket Cowork — Web IDE running on ${HOST}:${PORT}`);
-    console.log(`Local URL:   http://localhost:${PORT} (or http://127.0.0.1:${PORT})`);
-    console.log(`Mobile/LAN:  Set HOST=0.0.0.0 in .env to access from Android on Wi-Fi`);
-    console.log(`Security:    Fail-closed auth & .env secret protection active`);
-    console.log(`======================================================\n`);
-});
+const server = http.createServer(requestHandler);
+
+// Vercel imports this handler; local/self-hosted execution starts a listener.
+if (!IS_VERCEL) {
+    server.listen(PORT, HOST, () => {
+        console.log(`\n======================================================`);
+        console.log(`Pocket Cowork — Web IDE running on ${HOST}:${PORT}`);
+        console.log(`Local URL:   http://localhost:${PORT} (or http://127.0.0.1:${PORT})`);
+        console.log(`Mobile/LAN:  Set HOST=0.0.0.0 in .env to access from Android on Wi-Fi`);
+        console.log(`Security:    Fail-closed auth & .env secret protection active`);
+        console.log(`======================================================\n`);
+    });
+}
+
+export { requestHandler, server };
+export default requestHandler;

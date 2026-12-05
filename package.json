@@ -6,5 +6,8 @@
   "main": "serve_chat.js",
   "scripts": {
     "start": "node serve_chat.js"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

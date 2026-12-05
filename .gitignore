@@ -30,6 +30,7 @@ workspace.db
 # Node & OS Artifacts
 node_modules/
 npm-debug.log*
+.vercel
 .DS_Store
 Thumbs.db
 desktop.ini

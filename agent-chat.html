@@ -5968,22 +5968,52 @@
     // ── Global Authenticated Fetch Bridge ───────────────────────────────────
     (function installAuthInterceptor() {
       const _origFetch = window.fetch;
-      window.fetch = function (input, init) {
+      let authPromptPromise = null;
+
+      function withToken(init, tok) {
         init = init || {};
-        const tok = window.__STUDIO_AUTH_TOKEN || localStorage.getItem('studio_auth_token') || '';
-        if (tok) {
-          if (init.headers instanceof Headers) {
-            if (!init.headers.has('x-studio-token')) init.headers.set('x-studio-token', tok);
-          } else if (Array.isArray(init.headers)) {
-            if (!init.headers.some(h => (h[0] || '').toLowerCase() === 'x-studio-token')) {
-              init.headers.push(['x-studio-token', tok]);
-            }
-          } else {
-            init.headers = init.headers || {};
-            if (!init.headers['x-studio-token']) init.headers['x-studio-token'] = tok;
+        if (!tok) return init;
+        if (init.headers instanceof Headers) {
+          if (!init.headers.has('x-studio-token')) init.headers.set('x-studio-token', tok);
+        } else if (Array.isArray(init.headers)) {
+          if (!init.headers.some(h => (h[0] || '').toLowerCase() === 'x-studio-token')) {
+            init.headers.push(['x-studio-token', tok]);
           }
+        } else {
+          init.headers = init.headers || {};
+          if (!init.headers['x-studio-token']) init.headers['x-studio-token'] = tok;
         }
-        return _origFetch.call(this, input, init);
+        return init;
+      }
+
+      function promptForToken() {
+        if (!authPromptPromise) {
+          authPromptPromise = Promise.resolve().then(() => {
+            const value = window.prompt('This Pocket Cowork deployment is private. Enter its STUDIO_AUTH_TOKEN:');
+            return String(value || '').trim();
+          }).finally(() => { authPromptPromise = null; });
+        }
+        return authPromptPromise;
+      }
+
+      window.fetch = async function (input, init) {
+        const tok = window.__STUDIO_AUTH_TOKEN || localStorage.getItem('studio_auth_token') || '';
+        const firstInit = withToken({ ...(init || {}) }, tok);
+        const response = await _origFetch.call(this, input, firstInit);
+        if (response.status !== 401 || !window.__POCKET_COWORK_VERCEL) return response;
+
+        let needsToken = false;
+        try {
+          const body = await response.clone().json();
+          needsToken = body?.error?.needsToken === true;
+        } catch (e) {}
+        if (!needsToken) return response;
+
+        const entered = await promptForToken();
+        if (!entered) return response;
+        try { localStorage.setItem('studio_auth_token', entered); } catch (e) {}
+        const retryInit = withToken({ ...(firstInit || {}) }, entered);
+        return _origFetch.call(this, input, retryInit);
       };
     })();
 
