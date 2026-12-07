@@ -75,35 +75,9 @@ const HOST = process.env.HOST || '127.0.0.1';
 const AGENTROUTER_ENDPOINT = 'https://agentrouter.org/v1';
 const WHITELISTED_UA = 'Kilo-Code/5.3.0';
 
-// ── Persistent Studio Auth Token (IDE authentication token) ─────────────────
-function getOrCreateStudioToken() {
-    const envToken = String(process.env.STUDIO_AUTH_TOKEN || '').trim();
-    // A public deployment must use an operator-provided token, never one that
-    // changes between function instances or gets embedded into the homepage.
-    if (IS_VERCEL) return envToken.length >= 16 ? envToken : '';
-    if (envToken.length >= 16) return envToken;
-
-    const tokenPath = path.join(STATE_DIR, '.studio_auth_token');
-    try {
-        if (fs.existsSync(tokenPath)) {
-            const val = fs.readFileSync(tokenPath, 'utf8').trim();
-            if (val && val.length >= 16) return val;
-        }
-    } catch {}
-    const newToken = crypto.randomBytes(24).toString('hex');
-    try {
-        const dir = path.dirname(tokenPath);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(tokenPath, newToken, 'utf8');
-    } catch (e) {
-        console.warn('[Auth] Could not write .studio_auth_token file:', e.message);
-    }
-    return newToken;
-}
-const studioAuthToken = getOrCreateStudioToken();
-if (IS_VERCEL && !studioAuthToken) {
-    console.error('[Auth] STUDIO_AUTH_TOKEN must be set to at least 16 characters in Vercel environment variables.');
-}
+// ── Studio Access ─────────────────────────────────────────────────────────────
+// No account, login, or token is required. Users open the app and configure
+// their own AI provider key in the UI.
 
 // Fallback IP cache for agentrouter.org in case of transient OS/router DNS hiccups (EAI_AGAIN)
 let cachedAgentRouterIPs = ['8.214.161.192', '8.214.160.125'];
@@ -419,6 +393,8 @@ function postAgentRouterRaw(payload, token, timeoutMs = 25000) {
 }
 
 function getStoredKey() {
+    // Public Vercel deployments must not use the project owner's key.
+    if (IS_VERCEL) return '';
     // 1. Agent Studio secrets & .env take priority
     try {
         if (typeof studio !== 'undefined' && studio) {
@@ -487,8 +463,7 @@ const studio = createStudio({
     rootDir: DATA_DIR,
     getWorkspacePath: () => activeWorkspacePath,
     agentRouterPost: (payload, token, timeoutMs) => postAgentRouterRaw(payload, token, timeoutMs),
-    legacyKeyPath: path.join(STATE_DIR, '.router_key'),
-    masterToken: studioAuthToken
+    legacyKeyPath: path.join(STATE_DIR, '.router_key')
 });
 
 // Map tool names → Agent Studio permission categories
@@ -1584,44 +1559,13 @@ function getSafeCorsOrigin(req) {
     return null;
 }
 
-function getRequestToken(req) {
-    const h = req.headers['x-studio-token'] || req.headers['authorization'] || '';
-    if (h) return String(h).replace(/^Bearer\s+/i, '').trim();
-    const cookie = req.headers?.cookie || '';
-    const m = cookie.match(/(?:^|;\s*)studio_auth_token=([^;]+)/);
-    if (m) return decodeURIComponent(m[1].trim());
-    return '';
-}
-
-function verifyAuth(req) {
-    const tok = getRequestToken(req);
-    if (!tok) return false;
-    if (studioAuthToken && tok === studioAuthToken) return true;
-    try {
-        const sec = studio?.getConfig()?.settings?.security;
-        const hookTok = sec?.hookToken && sec.hookToken !== '••••••••' ? sec.hookToken : '';
-        if (hookTok && tok === hookTok) return true;
-    } catch {}
-    return false;
-}
-
-function sendUnauthorized(res, msg = 'Authentication required') {
-    res.writeHead(401, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
-    });
-    res.end(JSON.stringify({
-        error: { message: msg, code: 'UNAUTHORIZED', needsToken: true }
-    }));
-}
-
 // Current deployment metadata is safe to expose and lets users verify which
 // runtime mode they are using without revealing secrets.
 function deploymentInfo() {
     return {
         name: 'Pocket Cowork',
         runtime: IS_VERCEL ? 'vercel' : 'self-hosted',
-        authRequired: IS_VERCEL,
+        authRequired: false,
         dataPersistence: IS_VERCEL ? 'ephemeral' : 'persistent',
         terminal: !IS_VERCEL,
         workspace: !IS_VERCEL
@@ -1634,7 +1578,7 @@ const requestHandler = async (req, res) => {
         res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, DELETE');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-studio-token');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-api-key');
     }
 
     if (req.method === 'OPTIONS') {
@@ -1664,15 +1608,7 @@ const requestHandler = async (req, res) => {
         return;
     }
 
-    // A public Vercel deployment without an operator-provided token must fail
-    // closed rather than exposing an unauthenticated AI/API proxy.
-    if (IS_VERCEL && !studioAuthToken) {
-        if (pathname.startsWith('/api/') || pathname.startsWith('/v1/')) {
-            res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify({ error: { message: 'Deployment is locked: set STUDIO_AUTH_TOKEN in Vercel environment variables (16+ characters).', code: 'AUTH_NOT_CONFIGURED' } }));
-            return;
-        }
-    }
+    // No deployment lock. Users configure their own AI provider keys in the UI.
 
     // 0. Agent Studio API & Static Assets (/api/studio/* and /__studio/*)
     if (await handleStudioRoute(studio, req, res, pathname)) {
@@ -1688,22 +1624,13 @@ const requestHandler = async (req, res) => {
                 res.end('Error loading agent-chat.html');
                 return;
             }
-            // Never inject a secret into HTML on a public deployment. The user
-            // enters STUDIO_AUTH_TOKEN through the browser login prompt instead.
-            const authBootstrap = IS_VERCEL
-                ? `<script>window.__POCKET_COWORK_VERCEL = true;</script>`
-                : `<script>window.__STUDIO_AUTH_TOKEN = ${JSON.stringify(studioAuthToken)}; try { localStorage.setItem("studio_auth_token", ${JSON.stringify(studioAuthToken)}); } catch(e){}</script>`;
-            const injected = data.replace('</head>', `${authBootstrap}</head>`);
-            const headers = {
+            const injected = data.replace('</head>', `${IS_VERCEL ? '<script>window.__POCKET_COWORK_VERCEL = true;</script>' : ''}</head>`);
+            res.writeHead(200, {
                 'Content-Type': 'text/html; charset=utf-8',
                 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
                 'Pragma': 'no-cache',
                 'Expires': '0'
-            };
-            if (!IS_VERCEL) {
-                headers['Set-Cookie'] = `studio_auth_token=${studioAuthToken}; Path=/; SameSite=Strict`;
-            }
-            res.writeHead(200, headers);
+            });
             res.end(injected);
         });
         return;
@@ -1733,13 +1660,7 @@ const requestHandler = async (req, res) => {
         return;
     }
 
-    // Fail-closed access control on all API and inference endpoints
-    if (pathname.startsWith('/api/') || pathname.startsWith('/v1/')) {
-        if (!verifyAuth(req)) {
-            sendUnauthorized(res);
-            return;
-        }
-    }
+    // Open access: no token required.
 
     // Shell/host integrations are only available in the local self-hosted
     // edition. Never expose them on a public serverless deployment.
@@ -2532,12 +2453,9 @@ const requestHandler = async (req, res) => {
                     res.end(JSON.stringify({ error: 'URL is required' }));
                     return;
                 }
-                // Allow relative URL queries to current server
+                // Allow relative URL queries to the current server
                 if (targetUrl.startsWith('/')) {
                     targetUrl = `http://127.0.0.1:${PORT}${targetUrl}`;
-                    if (!reqHeaders['x-studio-token']) {
-                        reqHeaders['x-studio-token'] = studioAuthToken;
-                    }
                 } else {
                     // SSRF Protection: Block cloud metadata and disallowed schemes
                     try {
@@ -2987,12 +2905,15 @@ const requestHandler = async (req, res) => {
         req.on('end', async () => {
             try {
                 const payload = JSON.parse(body || '{}');
+                const requestKeys = payload.requestKeys && typeof payload.requestKeys === 'object' ? payload.requestKeys : {};
+                delete payload.requestKeys;
                 const chatStartMs = Date.now();
                 const studioCfg = studio.getConfig();
                 const requestedModel = payload.model || studioCfg.settings?.runtime?.fallbackModel || 'gpt-5.6-sol';
                 const resolved = studio.resolveModel(requestedModel);
                 const resolvedProvider = resolved.provider;
 
+                // ── Request-scoped provider keys (browser-supplied, never shared) ──
                 let token = '';
                 const authHeader = req.headers['authorization'] || req.headers['x-api-key'] || '';
                 if (authHeader) {
@@ -3002,7 +2923,7 @@ const requestHandler = async (req, res) => {
                     token = payload.token.replace(/^Bearer\s+/i, '').trim();
                 }
                 if (!token || token.length < 10 || token.includes('dummy') || token.includes('test') || token.includes('PASTE')) {
-                    token = resolved.key || getStoredKey();
+                    token = requestKeys[resolvedProvider.id] || resolved.key || getStoredKey();
                 }
                 token = (token || '').replace(/[\r\n"'\s]/g, '').trim();
 
@@ -3445,12 +3366,12 @@ When the user asks you about the codebase, files, or project structure:
 
                 // If selected provider is a non-AgentRouter provider in non-streaming mode, complete via Studio
                 if (resolvedProvider.type !== 'agentrouter') {
-                    const cr = await studio.complete({
+                    const cr = await studio.withRequestKeys(requestKeys, () => studio.complete({
                         model: `${resolvedProvider.id}::${model}`,
                         messages: messagesList,
                         temperature: effectiveTemp,
                         maxTokens: effectiveMaxTokens
-                    });
+                    }));
                     const cleanReply = studio.stripDirectives(cr.text);
                     await studio.afterChat({
                         agentId: studioCtx.agent?.id,
@@ -3922,8 +3843,10 @@ When the user asks you about the codebase, files, or project structure:
     // Vercel serves the UI through the explicit routes above. Do not expose
     // arbitrary deployed source files through the local workspace file server.
     if (IS_VERCEL) {
-        res.writeHead(404, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: `Route not found: ${pathname}` } }));
+        if (!res.headersSent) {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: `Route not found: ${pathname}` } }));
+        }
         return;
     }
 
@@ -3973,7 +3896,7 @@ if (!IS_VERCEL) {
         console.log(`Pocket Cowork — Web IDE running on ${HOST}:${PORT}`);
         console.log(`Local URL:   http://localhost:${PORT} (or http://127.0.0.1:${PORT})`);
         console.log(`Mobile/LAN:  Set HOST=0.0.0.0 in .env to access from Android on Wi-Fi`);
-        console.log(`Security:    Fail-closed auth & .env secret protection active`);
+        console.log(`Security:    Open access; local .env secret protection active`);
         console.log(`======================================================\n`);
     });
 }

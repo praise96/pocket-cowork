@@ -33,10 +33,11 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30000);
     try {
+      const payload = body !== undefined ? { ...body, requestKeys: window.PocketCoworkKeys?.all?.() || {} } : undefined;
       const r = await fetch(path, {
-        method: body !== undefined ? 'POST' : 'GET',
-        headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
+        method: payload !== undefined ? 'POST' : 'GET',
+        headers: payload !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+        body: payload !== undefined ? JSON.stringify(payload) : undefined,
         signal: controller.signal
       });
       const j = await r.json().catch(() => ({}));
@@ -49,6 +50,26 @@
       clearTimeout(timer);
     }
   }
+
+  // ── Per-browser provider keys (public/Vercel) ─────────────────────────────
+  const KEY_STORE = 'pocket_cowork_provider_keys_v1';
+  function loadLocalKeys() {
+    try { return JSON.parse(localStorage.getItem(KEY_STORE) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function saveLocalKeys(keys) {
+    try { localStorage.setItem(KEY_STORE, JSON.stringify(keys || {})); } catch (e) {}
+  }
+  function keyPreview(k) {
+    if (!k) return '';
+    return k.length <= 10 ? '••••••••' : `${k.slice(0, 5)}…${k.slice(-4)}`;
+  }
+  const isPublicDeploy = !!window.__POCKET_COWORK_VERCEL;
+  window.PocketCoworkKeys = {
+    all: () => loadLocalKeys(),
+    get: (id) => loadLocalKeys()[id] || '',
+    set: (id, key) => { const all = loadLocalKeys(); if (key) all[id] = key; else delete all[id]; saveLocalKeys(all); },
+    preview: (id) => keyPreview(loadLocalKeys()[id] || '')
+  };
 
   let toastTimer = null;
   function toast(msg) {
@@ -233,7 +254,8 @@
     if (modelSel && Array.isArray(providers)) {
       const currentVal = modelSel.value || localStorage.getItem('cowork_selected_model') || 'gpt-5.6-sol';
       const groupsHtml = providers.filter(p => p.enabled && p.models?.length).map(p => {
-        const status = (p.hasKey || p.noKey) ? 'Ready' : 'No Key';
+        const hasKey = !!window.PocketCoworkKeys?.get?.(p.id) || p.hasKey;
+        const status = (hasKey || p.noKey) ? 'Ready' : 'No Key';
         const opts = p.models.map(m => `<option value="${esc(m)}">${esc(m)} · ${esc(p.name)}</option>`).join('');
         return `<optgroup label="${esc(p.name)} (${status})">${opts}</optgroup>`;
       }).join('') + `<option value="custom">Custom model ID...</option>`;
@@ -381,29 +403,19 @@
       <div class="studio-card" style="max-width:680px;margin:32px auto;padding:22px;border-color:rgba(239,68,68,0.5);">
         <h2 style="margin:0 0 8px;color:#fca5a5;font-size:18px;">Agent Studio could not load</h2>
         <p style="color:var(--studio-dim);line-height:1.6;margin:0 0 12px;">
-          The server did not return the Studio state. This is usually an expired
-          browser token, a server restart, or a failed API request.
+          The server did not return the Studio state. This is usually a server
+          restart or a failed API request.
         </p>
         <pre style="white-space:pre-wrap;background:#0b0f19;border:1px solid var(--studio-border);border-radius:8px;padding:10px;color:#fda4af;font-size:12px;">${esc(message || 'Unknown error')}</pre>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
           <button type="button" class="studio-btn primary" id="studio-retry-btn">Retry</button>
-          <button type="button" class="studio-btn" id="studio-relogin-btn">Re-enter Token</button>
         </div>
         <p style="color:var(--studio-dim);font-size:11px;margin:12px 0 0;line-height:1.5;">
           Local users can restart <code>npm start</code> and reload the page.
-          Vercel users should verify <code>STUDIO_AUTH_TOKEN</code> is set and enter
-          that same value when prompted.
+          On Vercel, redeploy if this continues.
         </p>
       </div>`;
     main.querySelector('#studio-retry-btn').onclick = () => refreshStudio(true);
-    main.querySelector('#studio-relogin-btn').onclick = () => {
-      try { localStorage.removeItem('studio_auth_token'); } catch (e) {}
-      const token = window.prompt('Enter your STUDIO_AUTH_TOKEN:');
-      if (token && token.trim()) {
-        try { localStorage.setItem('studio_auth_token', token.trim()); } catch (e) {}
-        refreshStudio(true);
-      }
-    };
   }
 
   async function refreshStudio(renderAfter = true) {
@@ -519,7 +531,7 @@
     if (!nav || !main) return;
 
     const cfg = S.state.config;
-    const readyProviders = cfg.providers.filter(p => p.enabled && (p.hasKey || p.noKey)).length;
+    const readyProviders = cfg.providers.filter(p => p.enabled && (p.hasKey || p.noKey || window.PocketCoworkKeys?.get?.(p.id))).length;
     const tabs = [
       { id: 'providers', icon: '', label: 'API Keys & Providers', badge: `${readyProviders}/${cfg.providers.length}` },
       { id: 'skills',    icon: '', label: 'Skills Hub (ADK)', badge: 'Skills' },
@@ -784,7 +796,7 @@
           <p class="studio-section-desc">
             <strong>Add your API key here.</strong> Paste a key into any provider card and click
             <strong>Save Key</strong>, then click <strong>Test</strong>. Settings are in the
-            <strong>Settings</strong> tab. Keys stay on this instance and are never shown unmasked.
+            <strong>Settings</strong> tab. Keys are never shown unmasked.
           </p>
         </div>
         <div class="studio-row">
@@ -804,7 +816,9 @@
               <div class="studio-row">
                 <input type="checkbox" class="prov-enabled" ${p.enabled ? 'checked' : ''} title="Enable provider">
                 <strong style="font-size:13.5px;">${esc(p.name)}</strong>
-                <span class="studio-badge ${p.hasKey || p.noKey ? 'ok' : 'warn'}">${p.noKey ? 'Local (No key needed)' : (p.hasKey ? `Key: ${esc(p.keyPreview)}` : 'No API key')}</span>
+                <span class="studio-badge ${p.hasKey || p.noKey || window.PocketCoworkKeys?.get?.(p.id) ? 'ok' : 'warn'}">
+                  ${p.noKey ? 'Local (No key needed)' : ((p.hasKey || window.PocketCoworkKeys?.get?.(p.id)) ? `Key: ${esc(p.keyPreview || window.PocketCoworkKeys.preview(p.id))}` : 'No API key')}
+                </span>
               </div>
               <div class="studio-row">
                 ${p.keyUrl ? `<a href="${esc(p.keyUrl)}" target="_blank" class="studio-btn" style="text-decoration:none;padding:4px 8px;font-size:10.5px;">Get Key ↗</a>` : ''}
@@ -815,11 +829,11 @@
 
             ${!p.noKey ? `
               <div>
-                <label class="studio-label">${p.id === 'bedrock' || p.preset === 'bedrock' ? 'AWS Bedrock API Key / Bearer Token (AWS_BEARER_TOKEN_BEDROCK)' : `API Key (${p.hasKey ? 'saved — paste new key to replace' : 'not set'})`}</label>
+                <label class="studio-label">${p.id === 'bedrock' || p.preset === 'bedrock' ? 'AWS Bedrock API Key / Bearer Token' : `API Key (${p.hasKey || window.PocketCoworkKeys?.get?.(p.id) ? 'saved — paste new key to replace' : 'not set'})`}</label>
                 <div class="studio-row" style="flex-wrap:nowrap;">
-                  <input type="password" class="studio-input studio-mono prov-key-input" autocomplete="off" spellcheck="false" placeholder="${p.hasKey ? esc(p.keyPreview) : (p.id === 'bedrock' || p.preset === 'bedrock' ? 'Paste AWS Bedrock Bearer Token or Access Key...' : 'Paste sk-... or API key')}">
+                  <input type="password" class="studio-input studio-mono prov-key-input" autocomplete="off" spellcheck="false" placeholder="${p.hasKey ? esc(p.keyPreview) : (window.PocketCoworkKeys?.get?.(p.id) ? esc(window.PocketCoworkKeys.preview(p.id)) : (p.id === 'bedrock' || p.preset === 'bedrock' ? 'Paste AWS Bedrock Bearer Token or Access Key...' : 'Paste sk-... or API key'))}">
                   <button class="studio-btn primary prov-save-key" data-id="${esc(p.id)}">Save Key</button>
-                  ${p.hasKey ? `<button class="studio-btn danger prov-clear-key" data-id="${esc(p.id)}" title="Clear saved key">Clear</button>` : ''}
+                  ${(p.hasKey || window.PocketCoworkKeys?.get?.(p.id)) ? `<button class="studio-btn danger prov-clear-key" data-id="${esc(p.id)}" title="Clear saved key">Clear</button>` : ''}
                 </div>
               </div>
             ` : ''}
@@ -888,6 +902,7 @@
         btn.disabled = true;
         btn.textContent = 'Saving...';
         try {
+          window.PocketCoworkKeys?.set?.(btn.dataset.id, val);
           await api('/api/studio/secret', { providerId: btn.dataset.id, apiKey: val });
           toast(`Saved API key for ${btn.dataset.id}`);
           await refreshStudio(true);
@@ -902,6 +917,7 @@
 
     main.querySelectorAll('.prov-clear-key').forEach(btn => {
       btn.onclick = async () => {
+        window.PocketCoworkKeys?.set?.(btn.dataset.id, '');
         await api('/api/studio/secret', { providerId: btn.dataset.id, apiKey: '' });
         toast(`Cleared key for ${btn.dataset.id}`);
         await refreshStudio(true);
@@ -1868,8 +1884,8 @@ $res = curl_exec($ch);</pre>
               <label class="studio-chip-toggle"><input type="checkbox" id="st-sec-remote" ${s.security.allowRemoteHookCalls ? 'checked' : ''}> <span>Allow LAN / Remote Hooks</span></label>
             </div>
             <div>
-              <label class="studio-label">Optional Hook Auth Token (sent via <code>x-studio-token</code> header)</label>
-              <input type="password" class="studio-input studio-mono" id="st-sec-token" value="${esc(s.security.hookToken || '')}" placeholder="Leave blank for local-only no-token access">
+              <label class="studio-label">Optional hook token for advanced API integrations (not required)</label>
+              <input type="password" class="studio-input studio-mono" id="st-sec-token" value="${esc(s.security.hookToken || '')}" placeholder="Leave blank for normal use">
             </div>
           </div>
         </details>
@@ -2258,8 +2274,8 @@ $res = curl_exec($ch);</pre>
             <p style="margin:0 0 8px 0;font-size:12.5px;line-height:1.5;">Connect any modern LLM backend with enterprise-grade secret protection:</p>
             <ul style="margin:0;padding-left:18px;font-size:12px;line-height:1.6;color:var(--studio-dim);">
               <li><strong>Supported Providers:</strong> Agent Router, AWS Bedrock, OpenAI, Anthropic Claude, DeepSeek, Google Gemini, Local Ollama, and OpenAI-compatible endpoints.</li>
-              <li><strong>Fail-Closed Security:</strong> API keys are stored server-side and never leaked in plaintext to client requests or browser logs.</li>
-              <li><strong>Loopback Defense:</strong> Privileged file operations, terminal execution, and settings modifications require session token authentication.</li>
+              <li><strong>Browser / Local Keys:</strong> On public deployments keys stay in your browser; in local mode they can be stored in <code>studio/secrets.json</code>.</li>
+              <li><strong>Local Workspace Boundaries:</strong> File operations stay inside the active workspace; terminal execution is local-only.</li>
               <li><strong>Multi-Model Arena:</strong> Compare multiple models on the same prompt simultaneously in the <strong>Multi-Model Arena</strong> tab.</li>
             </ul>
           </div>
@@ -2423,8 +2439,7 @@ $res = curl_exec($ch);</pre>
   function boot() {
     mountIDEChrome();
     refreshStudio(false);
-    // EventSource cannot attach the x-studio-token header. Use authenticated
-    // polling instead so the same code works locally and on Vercel.
+    // Poll periodically so the same code works locally and on Vercel.
     setInterval(() => { refreshStudio(false); }, 30000);
   }
 

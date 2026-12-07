@@ -27,15 +27,6 @@ function isLoopback(req) {
     return a === '127.0.0.1' || a === '::1' || a === 'localhost';
 }
 
-function tokenFrom(req) {
-    const header = String(req.headers['x-studio-token'] || '').trim() || String(req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim();
-    if (header) return header;
-    const cookie = req.headers?.cookie || '';
-    const m = cookie.match(/(?:^|;\s*)studio_auth_token=([^;]+)/);
-    if (m) return decodeURIComponent(m[1].trim());
-    return '';
-}
-
 /** Returns true if the request was handled. */
 export async function handleStudioRoute(studio, req, res, pathname) {
     // ── Static UI assets ────────────────────────────────────────────────────
@@ -51,17 +42,8 @@ export async function handleStudioRoute(studio, req, res, pathname) {
 
     if (!pathname.startsWith('/api/studio')) return false;
 
-    // ── Access control (Fail-closed: token required even over loopback) ───────
+    // ── Open access: no login/token required ─────────────────────────────────────
     const sec = studio.getConfig().settings.security;
-    const realHookToken = sec.hookToken && sec.hookToken !== '••••••••' ? sec.hookToken : '';
-    const masterToken = studio.getMasterToken ? studio.getMasterToken() : '';
-    const reqTok = tokenFrom(req);
-
-    const isAuthed = (masterToken && reqTok === masterToken) || (realHookToken && reqTok === realHookToken);
-    if (!isAuthed) {
-        send(res, 401, { error: { message: 'Studio token required (x-studio-token header).', code: 'UNAUTHORIZED', needsToken: true } });
-        return true;
-    }
 
     if (pathname === '/api/studio/hook') {
         const local = isLoopback(req);
@@ -93,7 +75,10 @@ export async function handleStudioRoute(studio, req, res, pathname) {
 
         if (req.method !== 'POST') { send(res, 405, { error: { message: 'Use POST' } }); return true; }
         const body = await readBody(req);
+        const requestKeys = body.requestKeys && typeof body.requestKeys === 'object' ? body.requestKeys : null;
+        delete body.requestKeys;
 
+        return studio.withRequestKeys(requestKeys, async () => {
         switch (pathname) {
             case '/api/studio/config': {
                 const current = studio.getConfig();
@@ -105,6 +90,12 @@ export async function handleStudioRoute(studio, req, res, pathname) {
             }
             case '/api/studio/secret': {
                 if (!body.providerId) throw new Error('providerId is required');
+                // Public deployments store keys in the browser; never persist
+                // a visitor's key in shared server storage.
+                if (process.env.VERCEL === '1' || process.env.VERCEL_ENV) {
+                    send(res, 200, { ok: true, localOnly: true });
+                    return true;
+                }
                 studio.setKey(body.providerId, body.apiKey || '');
                 send(res, 200, { ok: true, config: studio.publicConfig() });
                 return true;
@@ -140,8 +131,9 @@ export async function handleStudioRoute(studio, req, res, pathname) {
                 send(res, 404, { error: { message: `Unknown studio route ${pathname}` } });
                 return true;
         }
+        });
     } catch (e) {
-        send(res, 400, { ok: false, error: { message: e.message } });
+        if (!res.headersSent) send(res, 400, { ok: false, error: { message: e.message } });
         return true;
     }
 }

@@ -5966,58 +5966,6 @@
       }
     };
 
-    // ── Global Authenticated Fetch Bridge ───────────────────────────────────
-    (function installAuthInterceptor() {
-      const _origFetch = window.fetch;
-      let authPromptPromise = null;
-
-      function withToken(init, tok) {
-        init = init || {};
-        if (!tok) return init;
-        if (init.headers instanceof Headers) {
-          if (!init.headers.has('x-studio-token')) init.headers.set('x-studio-token', tok);
-        } else if (Array.isArray(init.headers)) {
-          if (!init.headers.some(h => (h[0] || '').toLowerCase() === 'x-studio-token')) {
-            init.headers.push(['x-studio-token', tok]);
-          }
-        } else {
-          init.headers = init.headers || {};
-          if (!init.headers['x-studio-token']) init.headers['x-studio-token'] = tok;
-        }
-        return init;
-      }
-
-      function promptForToken() {
-        if (!authPromptPromise) {
-          authPromptPromise = Promise.resolve().then(() => {
-            const value = window.prompt('This Pocket Cowork deployment is private. Enter its STUDIO_AUTH_TOKEN:');
-            return String(value || '').trim();
-          }).finally(() => { authPromptPromise = null; });
-        }
-        return authPromptPromise;
-      }
-
-      window.fetch = async function (input, init) {
-        const tok = window.__STUDIO_AUTH_TOKEN || localStorage.getItem('studio_auth_token') || '';
-        const firstInit = withToken({ ...(init || {}) }, tok);
-        const response = await _origFetch.call(this, input, firstInit);
-        if (response.status !== 401 || !window.__POCKET_COWORK_VERCEL) return response;
-
-        let needsToken = false;
-        try {
-          const body = await response.clone().json();
-          needsToken = body?.error?.needsToken === true;
-        } catch (e) {}
-        if (!needsToken) return response;
-
-        const entered = await promptForToken();
-        if (!entered) return response;
-        try { localStorage.setItem('studio_auth_token', entered); } catch (e) {}
-        const retryInit = withToken({ ...(firstInit || {}) }, entered);
-        return _origFetch.call(this, input, retryInit);
-      };
-    })();
-
     const ICONS = {
       shield: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
       warning: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
@@ -11155,6 +11103,7 @@ Detailed summary of completed work, files modified, and verification evidence.
             model: selectedModel,
             permission_mode: currentPermissionMode,
             stream: true,
+            requestKeys: window.PocketCoworkKeys?.all?.() || {},
             messages: [
               { role: 'system', content: getCodebaseSystemPrompt() },
               ...recentConversation

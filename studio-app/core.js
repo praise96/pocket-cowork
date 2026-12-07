@@ -15,6 +15,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const IS_VERCEL_ENV = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+const requestKeyStorage = new AsyncLocalStorage();
 
 // ─── Provider presets (all speak the OpenAI chat-completions dialect) ───────
 export const PROVIDER_PRESETS = {
@@ -329,6 +333,20 @@ export default async function (ctx, api) {
         }
         return '';
     }
+
+    // Request-scoped keys let public deployments use keys supplied by the
+    // browser without writing them to shared server storage.
+    function withRequestKeys(keys, fn) {
+        return requestKeyStorage.run(keys && typeof keys === 'object' ? keys : {}, fn);
+    }
+
+    const originalGetKey = getKey;
+    getKey = function(providerId) {
+        const reqKey = requestKeyStorage.getStore()?.[providerId];
+        if (reqKey) return reqKey;
+        if (IS_VERCEL_ENV) return '';
+        return originalGetKey(providerId);
+    };
 
     function setKey(providerId, apiKey) {
         const s = getSecrets();
@@ -918,7 +936,8 @@ export default async function (ctx, api) {
         remember, note, recall, memoryOp, loadLTM, loadSTM, consolidateMemory,
         buildContext, afterChat, stripDirectives, runHooks, complete, streamToResponse, testProvider, runAgent,
         dispatch, record, activity, stats, state, resolveStudioPath, resetSection, PROVIDER_PRESETS,
-        getMasterToken: () => masterToken,
+        withRequestKeys,
+        getMasterToken: () => '',
         onEvent: (fn) => { listeners.add(fn); return () => listeners.delete(fn); }
     };
 }

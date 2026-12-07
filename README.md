@@ -10,15 +10,17 @@
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-green?logo=node.js)](https://nodejs.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-blue)](package.json)
 [![Platform](https://img.shields.io/badge/Platform-Desktop%20%7C%20Android%20%7C%20iOS%20%7C%20Termux-purple)](#running-on-mobile--android)
-[![Security](https://img.shields.io/badge/Security-Fail--Closed%20Auth-red)](#security--git-hygiene)
+[![Security](https://img.shields.io/badge/Security-No_Login_Required-blue)](#security--git-hygiene)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fpraise96%2Fpocket-cowork&env=STUDIO_AUTH_TOKEN,AGENTROUTER_API_KEY&envDescription=Create%20your%20own%20private%20login%20token%20(16%2B%20characters)%20and%20enter%20your%20own%20API%20key.%20No%20account%20or%20admin%20is%20added.&project-name=pocket-cowork&repository-name=pocket-cowork)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fpraise96%2Fpocket-cowork&project-name=pocket-cowork&repository-name=pocket-cowork)
 
 A lightweight, zero-dependency, self-hosted Web IDE and Multi-Agent Studio built on native Node.js. Designed for developers who want to pair-program on their computer directly from their phone (Android / iOS / Termux / Chrome) over local Wi-Fi without cloud lock-in, heavy containers, or complex setups.
 
-**Free and open-source. No admin account, maintainer login, or built-in signup.**
+**Free and open-source. No admin account, login, token, or built-in signup.**
 Local use requires only Node.js. The optional Vercel button can use Vercel's
 free tier; your chosen AI provider may charge separately.
+
+Open the app, click **API Keys**, paste your own key, and start using a model.
 
 ---
 
@@ -56,7 +58,7 @@ See the [MIT License](LICENSE) for the full warranty and liability terms.
 | **ADK Skills** | Progressive disclosure playbooks (`skills/<name>/SKILL.md`) with 99% prompt token savings |
 | **Autonomous Loop** | Multi-turn tool execution loop with dynamic loading spinner and instant stop override |
 | **File Management** | Full context menu (Create File, Create Folder, Rename, Delete) and drag-and-drop uploads |
-| **Security** | Fail-closed token authentication, masked API keys, directory traversal sandboxing |
+| **Security** | No login required; masked API keys, directory traversal sandboxing |
 
 ---
 
@@ -86,7 +88,7 @@ See the [MIT License](LICENSE) for the full warranty and liability terms.
   - Drag-and-drop file upload automatically stages files in `.cowork/uploads/` where the agent can inspect and execute on them.
   - Built-in Services Hub: HTTP / REST Client, SQLite Database Explorer, Docker Container Manager, and Redis RESP Client.
 - **Hardened Security**:
-  - Fail-closed session token authentication (`x-studio-token`), masked API keys, strict workspace path containment, and `.env` / `.gitignore` secret protection.
+  - No login or token required. Use your own provider API key; masked API keys, strict workspace path containment, and `.env` / `.gitignore` secret protection.
 
 ---
 
@@ -95,17 +97,16 @@ See the [MIT License](LICENSE) for the full warranty and liability terms.
 After starting Pocket Cowork, use these buttons in the top bar:
 
 - **API Keys** — opens the provider cards. Paste your key and click **Save Key**,
-  then **Test**. Keys are stored server-side in `studio/secrets.json` (or in
-  Vercel environment variables for serverless deployments); they are never
-  committed to Git.
+  then **Test**. Locally, keys may be saved in `studio/secrets.json`. On a
+  public deployment, keys stay in your browser and are never saved to the
+  server or committed to Git.
 - **Settings** — change the theme, editor, runtime, memory, and security
   options, then click **Save All Settings**.
 - **Agent Studio** — open the full panel with `Ctrl+Shift+A`. The
   **API Keys & Providers** and **Settings** tabs are also available there.
 
-If the Studio ever fails to load, it now shows the actual error with **Retry**
-and **Re-enter Token** buttons instead of spinning forever. For Vercel, make
-sure `STUDIO_AUTH_TOKEN` is set and enter the same value in the browser.
+If the Studio ever fails to load, it shows the actual error with a **Retry**
+button instead of spinning forever.
 
 ---
 
@@ -140,7 +141,7 @@ Open **`http://localhost:3300`** in Chrome or any modern browser.
 
 ## Deploy to Vercel (optional)
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fpraise96%2Fpocket-cowork&env=STUDIO_AUTH_TOKEN,AGENTROUTER_API_KEY&envDescription=Create%20your%20own%20private%20login%20token%20(16%2B%20characters)%20and%20enter%20your%20own%20API%20key.%20No%20account%20or%20admin%20is%20added.&project-name=pocket-cowork&repository-name=pocket-cowork)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fpraise96%2Fpocket-cowork&project-name=pocket-cowork&repository-name=pocket-cowork)
 
 Vercel runs the app as a serverless function. It supports chat/agents, but the
 following features are **local/self-hosted only**:
@@ -158,28 +159,12 @@ workspace.
 2. In Vercel: **Add New… → Project → Import Git Repository**.
 3. Select the repository. No build command is needed; `api/index.js` is the
    serverless entry point and `vercel.json` supplies the routes.
-4. Add these **Environment Variables** for Production and Preview:
-
-| Name | Value |
-| :--- | :--- |
-| `STUDIO_AUTH_TOKEN` | A private random string, at least 16 characters |
-| `AGENTROUTER_API_KEY` | Your Agent Router API key |
-| `OPENAI_API_KEY` (optional) | Your OpenAI key |
-
-   `STUDIO_AUTH_TOKEN` is required. Without it, the public deployment locks
-   every API route instead of exposing an unauthenticated AI proxy.
-
-   **This is not an admin account.** There are no usernames, roles, signups,
-   or maintainer logins. Each person creates their own private token/password;
-   it protects their own deployment and is never committed to GitHub.
-
-5. Deploy. Open the Vercel URL; the first API request prompts for the
-   `STUDIO_AUTH_TOKEN` you configured.
+4. Deploy. No environment variables are required.
+5. Open the Vercel URL, click **API Keys**, paste your own provider key, and
+   click **Save Key**. The key stays in your browser on public deployments.
 
 > **Important:** Never commit `.env` or an API key to the public repository.
-> Configure provider keys in Vercel's environment-variable settings or the
-> authenticated Studio UI. Do not expose the self-hosted/local terminal on a
-> public server.
+> Do not expose the self-hosted/local terminal on a public server.
 
 ---
 
